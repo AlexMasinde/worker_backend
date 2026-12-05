@@ -212,6 +212,7 @@ export async function submitVote({
   try {
     const response = await api.post(path, body, { headers });
     const data = assertOk(response, step);
+    console.log('[5.vote] response body:', data);
     logStepOk(step, { status: response.status, data });
     return data;
   } catch (err) {
