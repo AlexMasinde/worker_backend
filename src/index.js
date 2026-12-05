@@ -9,13 +9,8 @@ import {
 import { browserHeaders } from './browser.js';
 import { config } from './config.js';
 import { randomCountyCode } from './county.js';
-import {
-  closeDb,
-  extractFailedStep,
-  initDb,
-  recordRunAttempt,
-} from './db.js';
 import { detectHttp2Support } from './http.js';
+import { recordLocalRun } from './local-metrics.js';
 import { logStep, logStepError } from './logger.js';
 import { solveChallengePayload } from './solve.js';
 
@@ -26,6 +21,12 @@ function delay(ms) {
 async function pause(between) {
   logStep('delay', `waiting ${config.stepDelayMs}ms before ${between}`);
   await delay(config.stepDelayMs);
+}
+
+function extractFailedStep(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  const match = message.match(/\[(\d+[a-z]?\.[a-z0-9\-]+)\]/i);
+  return match?.[1] ?? 'unknown';
 }
 
 async function runOnce() {
@@ -104,31 +105,9 @@ async function runOnce() {
   }
 }
 
-async function persistRun(result) {
-  const durationMs = Date.now() - result.startedAt.getTime();
-  const runId = await recordRunAttempt({
-    workerId: config.workerId,
-    hostname: config.hostname,
-    startedAt: result.startedAt,
-    success: result.success,
-    failedStep: result.failedStep,
-    errorMessage: result.errorMessage,
-    countyCode: result.countyCode,
-    deviceId: result.deviceId,
-    durationMs,
-  });
-
-  logStep('db', 'run recorded', {
-    runId,
-    success: result.success,
-    failedStep: result.failedStep,
-    durationMs,
-    workerId: config.workerId,
-  });
-}
-
 async function loop() {
-  await initDb();
+  console.log(`[metrics] writing to ${config.metricsDir}`);
+
   logStep('loop', 'forever loop started', {
     workerId: config.workerId,
     runDelayMs: config.runDelayMs,
@@ -138,9 +117,9 @@ async function loop() {
     const result = await runOnce();
 
     try {
-      await persistRun(result);
+      await recordLocalRun(result);
     } catch (err) {
-      logStepError('db.persist', err);
+      logStepError('metrics.persist', err);
     }
 
     logStep(
@@ -154,15 +133,13 @@ async function loop() {
 
 async function shutdown(signal) {
   logStep('loop', `shutting down on ${signal}`);
-  await closeDb().catch(() => {});
   process.exit(0);
 }
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-loop().catch(async (err) => {
+loop().catch((err) => {
   logStepError('loop', err);
-  await closeDb().catch(() => {});
   process.exit(1);
 });
